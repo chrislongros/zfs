@@ -4999,7 +4999,9 @@ zfs_hold_nvl(zfs_handle_t *zhp, int cleanup_fd, nvlist_t *holds)
 	    elem != NULL;
 	    elem = nvlist_next_nvpair(errors, elem)) {
 		(void) snprintf(errbuf, sizeof (errbuf),
-		    "cannot hold snapshot '%s'", nvpair_name(elem));
+		    strchr(nvpair_name(elem), '@') != NULL ?
+		    "cannot hold snapshot '%s'" : "cannot hold '%s'",
+		    nvpair_name(elem));
 		switch (fnvpair_value_int32(elem)) {
 		case E2BIG:
 			/*
@@ -5034,8 +5036,12 @@ zfs_release_one(zfs_handle_t *zhp, void *arg)
 	int rv = 0;
 	nvlist_t *existing_holds;
 
-	if (snprintf(name, sizeof (name), "%s@%s", zhp->zfs_name,
-	    ha->snapname) >= sizeof (name)) {
+	/* A NULL snapname releases the hold on the dataset itself. */
+	if ((ha->snapname != NULL ?
+	    snprintf(name, sizeof (name), "%s@%s", zhp->zfs_name,
+	    ha->snapname) :
+	    snprintf(name, sizeof (name), "%s", zhp->zfs_name)) >=
+	    sizeof (name)) {
 		ha->error = EINVAL;
 		rv = EINVAL;
 	}
@@ -5078,9 +5084,13 @@ zfs_release(zfs_handle_t *zhp, const char *snapname, const char *tag,
 	if (nvlist_empty(ha.nvl)) {
 		fnvlist_free(ha.nvl);
 		ret = ha.error;
-		(void) snprintf(errbuf, sizeof (errbuf),
-		    "cannot release hold from snapshot '%s@%s'",
-		    zhp->zfs_name, snapname);
+		if (snapname != NULL)
+			(void) snprintf(errbuf, sizeof (errbuf),
+			    "cannot release hold from snapshot '%s@%s'",
+			    zhp->zfs_name, snapname);
+		else
+			(void) snprintf(errbuf, sizeof (errbuf),
+			    "cannot release hold from '%s'", zhp->zfs_name);
 		if (ret == ESRCH) {
 			(void) zfs_error(hdl, EZFS_REFTAG_RELE, errbuf);
 		} else {
@@ -5117,8 +5127,9 @@ zfs_release(zfs_handle_t *zhp, const char *snapname, const char *tag,
 	    elem != NULL;
 	    elem = nvlist_next_nvpair(errors, elem)) {
 		(void) snprintf(errbuf, sizeof (errbuf),
-		    "cannot release hold from snapshot '%s'",
-		    nvpair_name(elem));
+		    strchr(nvpair_name(elem), '@') != NULL ?
+		    "cannot release hold from snapshot '%s'" :
+		    "cannot release hold from '%s'", nvpair_name(elem));
 		switch (fnvpair_value_int32(elem)) {
 		case ESRCH:
 			(void) zfs_error(hdl, EZFS_REFTAG_RELE, errbuf);

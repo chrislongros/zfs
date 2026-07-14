@@ -380,11 +380,14 @@ get_usage(zfs_help_t idx)
 		    "\tproject -C [-k] [-r] <directory ...>\n"
 		    "\tproject [-p id] [-r] [-s] <directory ...>\n");
 	case HELP_HOLD:
-		return ("\thold [-r] <tag> <snapshot> ...\n");
+		return ("\thold [-r] <tag> "
+		    "<filesystem|volume|snapshot> ...\n");
 	case HELP_HOLDS:
-		return ("\tholds [-rHp] <snapshot> ...\n");
+		return ("\tholds [-rHp] "
+		    "<filesystem|volume|snapshot> ...\n");
 	case HELP_RELEASE:
-		return ("\trelease [-r] <tag> <snapshot> ...\n");
+		return ("\trelease [-r] <tag> "
+		    "<filesystem|volume|snapshot> ...\n");
 	case HELP_DIFF:
 		return ("\tdiff [-FHth] <snapshot> "
 		    "[snapshot|filesystem]\n");
@@ -6661,6 +6664,45 @@ zfs_do_unallow(int argc, char **argv)
 	return (zfs_do_allow_unallow_impl(argc, argv, B_TRUE));
 }
 
+typedef struct dataset_hold_arg {
+	nvlist_t	*nvl;
+	const char	*tag;
+	boolean_t	recursive;
+} dataset_hold_arg_t;
+
+static int
+zfs_dataset_hold_one(zfs_handle_t *zhp, void *arg)
+{
+	dataset_hold_arg_t *ha = arg;
+	int rv = 0;
+
+	fnvlist_add_string(ha->nvl, zfs_get_name(zhp), ha->tag);
+
+	if (ha->recursive)
+		rv = zfs_iter_filesystems_v2(zhp, 0,
+		    zfs_dataset_hold_one, ha);
+	zfs_close(zhp);
+	return (rv);
+}
+
+static int
+zfs_dataset_hold_recurse(zfs_handle_t *zhp, const char *tag,
+    boolean_t recursive)
+{
+	dataset_hold_arg_t ha = {
+		.nvl = fnvlist_alloc(),
+		.tag = tag,
+		.recursive = recursive,
+	};
+	int ret;
+
+	ret = zfs_dataset_hold_one(zfs_handle_dup(zhp), &ha);
+	if (ret == 0)
+		ret = zfs_hold_nvl(zhp, -1, ha.nvl);
+	fnvlist_free(ha.nvl);
+	return (ret);
+}
+
 static int
 zfs_do_hold_rele_impl(int argc, char **argv, boolean_t holding)
 {
@@ -6709,9 +6751,21 @@ zfs_do_hold_rele_impl(int argc, char **argv, boolean_t holding)
 
 		delim = strchr(path, '@');
 		if (delim == NULL) {
-			(void) fprintf(stderr,
-			    "'%s' is not a snapshot\n", path);
-			++errors;
+			zhp = zfs_open(g_zfs, path,
+			    ZFS_TYPE_FILESYSTEM | ZFS_TYPE_VOLUME);
+			if (zhp == NULL) {
+				++errors;
+				continue;
+			}
+			if (holding) {
+				if (zfs_dataset_hold_recurse(zhp, tag,
+				    recursive) != 0)
+					++errors;
+			} else {
+				if (zfs_release(zhp, NULL, tag, recursive) != 0)
+					++errors;
+			}
+			zfs_close(zhp);
 			continue;
 		}
 		(void) strlcpy(parent, path, MIN(sizeof (parent),
@@ -6737,11 +6791,11 @@ zfs_do_hold_rele_impl(int argc, char **argv, boolean_t holding)
 }
 
 /*
- * zfs hold [-r] [-t] <tag> <snap> ...
+ * zfs hold [-r] [-t] <tag> <filesystem|volume|snapshot> ...
  *
  *	-r	Recursively hold
  *
- * Apply a user-hold with the given tag to the list of snapshots.
+ * Apply a user-hold with the given tag to the list of datasets.
  */
 static int
 zfs_do_hold(int argc, char **argv)
@@ -6750,11 +6804,11 @@ zfs_do_hold(int argc, char **argv)
 }
 
 /*
- * zfs release [-r] <tag> <snap> ...
+ * zfs release [-r] <tag> <filesystem|volume|snapshot> ...
  *
  *	-r	Recursively release
  *
- * Release a user-hold with the given tag from the list of snapshots.
+ * Release a user-hold with the given tag from the list of datasets.
  */
 static int
 zfs_do_release(int argc, char **argv)
@@ -6849,7 +6903,7 @@ holds_callback(zfs_handle_t *zhp, void *data)
 	const char *zname = zfs_get_name(zhp);
 	size_t znamelen = strlen(zname);
 
-	if (cbp->cb_recursive) {
+	if (cbp->cb_recursive && cbp->cb_snapname != NULL) {
 		const char *snapname;
 		const char *delim  = strchr(zname, '@');
 		if (delim == NULL)
@@ -6877,9 +6931,9 @@ holds_callback(zfs_handle_t *zhp, void *data)
 }
 
 /*
- * zfs holds [-rHp] <snap> ...
+ * zfs holds [-rHp] <filesystem|volume|snapshot> ...
  *
- *	-r	Lists holds that are set on the named snapshots recursively.
+ *	-r	Lists holds that are set on the named datasets recursively.
  *	-H	Scripted mode; elide headers and separate columns by tabs.
  *	-p	Display values in parsable (literal) format.
  */
@@ -6939,9 +6993,14 @@ zfs_do_holds(int argc, char **argv)
 
 		delim = strchr(snapshot, '@');
 		if (delim == NULL) {
-			(void) fprintf(stderr,
-			    "'%s' is not a snapshot\n", snapshot);
-			errors = B_TRUE;
+			cb.cb_recursive = recursive;
+			cb.cb_snapname = NULL;
+			cb.cb_nvlp = &nvl;
+			ret = zfs_for_each(1, argv + i, flags,
+			    ZFS_TYPE_FILESYSTEM | ZFS_TYPE_VOLUME,
+			    NULL, NULL, limit, holds_callback, &cb);
+			if (ret != 0)
+				errors = B_TRUE;
 			continue;
 		}
 		snapname = delim + 1;
