@@ -266,6 +266,7 @@ typedef struct send_data {
 	 *	 "snaps" -> { name (lastname) -> number (guid) }
 	 *	 "snapprops" -> { name (lastname) -> { name -> value } }
 	 *	 "snapholds" -> { name (lastname) -> { holdname -> crtime } }
+	 *	 "holds" -> { holdname -> crtime } (fs/vol holds, only if set)
 	 *
 	 *	 "origin" -> number (guid) (if clone)
 	 *	 "is_encroot" -> boolean
@@ -651,6 +652,13 @@ send_iterate_fs(zfs_handle_t *zhp, void *arg)
 	if (sd->holds) {
 		fnvlist_add_nvlist(nvfs, "snapholds", sd->snapholds);
 		fnvlist_free(sd->snapholds);
+
+		nvlist_t *holds;
+		if (lzc_get_holds(zhp->zfs_name, &holds) == 0) {
+			if (!nvlist_empty(holds))
+				fnvlist_add_nvlist(nvfs, "holds", holds);
+			fnvlist_free(holds);
+		}
 	}
 
 	/* Do not allow the size of the properties list to exceed the limit */
@@ -2228,7 +2236,7 @@ send_prelim_records(zfs_handle_t *zhp, const char *from, int fd,
 	char *packbuf = NULL;
 	size_t buflen = 0;
 	zio_cksum_t zc = { {0} };
-	int featureflags = 0;
+	uint64_t featureflags = 0;
 	/* name of filesystem/volume that contains snapshot we are sending */
 	char tofs[ZFS_MAX_DATASET_NAME_LEN];
 	/* short name of snap we are sending */
@@ -2287,6 +2295,23 @@ send_prelim_records(zfs_handle_t *zhp, const char *from, int fd,
 			    zhp->zfs_name);
 			return (zfs_error(zhp->zfs_hdl, EZFS_NOSPC,
 			    errbuf));
+		}
+		/*
+		 * Older receivers cannot recreate holds on filesystems and
+		 * volumes.  Flag streams which contain them so those
+		 * receivers reject the stream instead of silently dropping
+		 * the holds.
+		 */
+		if (holds) {
+			nvpair_t *pair = NULL;
+			while ((pair = nvlist_next_nvpair(fss, pair)) != NULL) {
+				if (nvlist_exists(fnvpair_value_nvlist(pair),
+				    "holds")) {
+					featureflags |=
+					    DMU_BACKUP_FEATURE_DATASET_HOLDS;
+					break;
+				}
+			}
 		}
 		fnvlist_add_nvlist(hdrnv, "fss", fss);
 		VERIFY0(nvlist_pack(hdrnv, &packbuf, &buflen, NV_ENCODE_XDR,
@@ -4541,6 +4566,7 @@ zfs_receive_one(libzfs_handle_t *hdl, int infd, const char *tosnap,
 	prop_changelist_t *clp = NULL;
 	nvlist_t *snapprops_nvlist = NULL;
 	nvlist_t *snapholds_nvlist = NULL;
+	nvlist_t *fsholds_nvlist = NULL;
 	zprop_errflags_t prop_errflags;
 	nvlist_t *prop_errors = NULL;
 	boolean_t recursive;
@@ -4622,6 +4648,8 @@ zfs_receive_one(libzfs_handle_t *hdl, int infd, const char *tosnap,
 				snapholds_nvlist = fnvlist_lookup_nvlist(
 				    lookup, snapname);
 			}
+			(void) nvlist_lookup_nvlist(fs, "holds",
+			    &fsholds_nvlist);
 		}
 	}
 
@@ -5222,6 +5250,25 @@ zfs_receive_one(libzfs_handle_t *hdl, int infd, const char *tosnap,
 		}
 		(void) lzc_hold(holds, cleanup_fd, &errors);
 		fnvlist_free(snapholds_nvlist);
+		fnvlist_free(holds);
+		fnvlist_free(errors);
+	}
+	if (err == 0 && fsholds_nvlist) {
+		nvpair_t *pair;
+		nvlist_t *holds, *errors = NULL;
+		char fsname[MAXPATHLEN];
+		char *at;
+
+		(void) strlcpy(fsname, destsnap, sizeof (fsname));
+		if ((at = strchr(fsname, '@')) != NULL)
+			*at = '\0';
+		VERIFY0(nvlist_alloc(&holds, 0, KM_SLEEP));
+		for (pair = nvlist_next_nvpair(fsholds_nvlist, NULL);
+		    pair != NULL;
+		    pair = nvlist_next_nvpair(fsholds_nvlist, pair)) {
+			fnvlist_add_string(holds, fsname, nvpair_name(pair));
+		}
+		(void) lzc_hold(holds, -1, &errors);
 		fnvlist_free(holds);
 		fnvlist_free(errors);
 	}

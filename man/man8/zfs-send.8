@@ -253,11 +253,18 @@ be sent unencrypted and may be re-encrypted with a different encryption key on
 the receiving system, which will disable the ability to do a raw send to that
 system for incrementals.
 .It Fl h , -holds
-Generate a stream package that includes any snapshot holds (created with the
+Generate a stream package that includes any holds (created with the
 .Nm zfs Cm hold
 command), and indicating to
 .Nm zfs Cm receive
 that the holds be applied to the dataset on the receiving system.
+Holds on filesystems and volumes are included as well as holds on
+snapshots.
+A stream package containing holds on filesystems or volumes cannot be
+received by versions of ZFS which do not support holds on them; resend
+without
+.Fl h
+to transfer to such systems.
 .It Fl i Ar snapshot
 Generate an incremental stream from the first
 .Ar snapshot

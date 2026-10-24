@@ -140,6 +140,13 @@ typedef enum drr_headertype {
 #define	DMU_BACKUP_FEATURE_LONGNAME		(1 << 28)
 #define	DMU_BACKUP_FEATURE_LARGE_MICROZAP	(1 << 29)
 #define	DMU_BACKUP_FEATURE_TINYZAP		(1 << 30)
+/*
+ * The DATASET_HOLDS flag is set when the stream contains user holds on
+ * filesystems or volumes, which older receivers cannot recreate.  It is
+ * only set when at least one such hold is present in the stream, so that
+ * streams from pools without dataset holds remain receivable everywhere.
+ */
+#define	DMU_BACKUP_FEATURE_DATASET_HOLDS	(1ULL << 31)
 
 /*
  * Mask of all supported backup features
@@ -151,8 +158,8 @@ typedef enum drr_headertype {
     DMU_BACKUP_FEATURE_RAW | DMU_BACKUP_FEATURE_HOLDS | \
     DMU_BACKUP_FEATURE_REDACTED | DMU_BACKUP_FEATURE_SWITCH_TO_LARGE_BLOCKS | \
     DMU_BACKUP_FEATURE_ZSTD | DMU_BACKUP_FEATURE_LONGNAME | \
-    DMU_BACKUP_FEATURE_LARGE_MICROZAP | \
-    DMU_BACKUP_FEATURE_TINYZAP)
+    DMU_BACKUP_FEATURE_LARGE_MICROZAP | DMU_BACKUP_FEATURE_TINYZAP | \
+    DMU_BACKUP_FEATURE_DATASET_HOLDS)
 
 /* Are all features in the given flag word currently supported? */
 #define	DMU_STREAM_SUPPORTED(x)	(!((x) & ~DMU_BACKUP_FEATURE_MASK))
